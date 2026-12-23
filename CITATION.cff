@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite it as below."
+title: "Leiden clustering across operating systems: test suite"
+authors:
+  - family-names: Sen
+    given-names: Harkish
+version: 1.0.0
+date-released: 2026-12-15
+license: MIT
+repository-code: "https://github.com/harkishsen01/leiden-platform-study"
