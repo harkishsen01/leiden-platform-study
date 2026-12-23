@@ -1,0 +1,109 @@
+name: Leiden across platforms
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds per resolution
+        default: "30"
+  push:
+    branches: [main]
+    paths: ["study/**", "requirements.txt", ".github/workflows/leiden-platforms.yml"]
+
+permissions:
+  contents: read
+
+env:
+  SEEDS: ${{ github.event.inputs.seeds || '30' }}
+  PYTHONWARNINGS: ignore
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  NUMBA_NUM_THREADS: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  graphs:
+    name: Build shared graphs (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: data
+          key: datasets-v1
+      - run: python study/run_platform.py build-graphs --out graphs.npz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphs
+          path: graphs.npz
+
+  cluster:
+    name: Cluster on ${{ matrix.os }}
+    needs: graphs
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: data
+          key: datasets-v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: graphs
+      - name: Cluster
+        run: python study/run_platform.py cluster --graphs graphs.npz --seeds "$SEEDS" --tag ${{ matrix.os }} --out results-${{ matrix.os }}.npz
+      - name: Emulate the Windows stream (Linux x86 only)
+        if: matrix.os == 'ubuntu-latest'
+        run: python study/run_platform.py cluster --graphs graphs.npz --seeds "$SEEDS" --variants shared --rngs stock --emulate-windows --tag emulated-windows --out results-emulated-windows.npz
+      - name: Install Scanpy with the fix (scverse/scanpy#4618)
+        run: pip install "scanpy @ git+https://github.com/scverse/scanpy@1dd3478ac45caa22c637b41eec197fabbfaa14f1"
+      - name: Cluster with the fixed Scanpy
+        run: python study/run_platform.py cluster --graphs graphs.npz --seeds "$SEEDS" --variants shared --rngs stock --tag ${{ matrix.os }}-fixed --out results-${{ matrix.os }}-fixed.npz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.os }}
+          path: results-*.npz
+
+  compare:
+    name: Compare platforms
+    needs: cluster
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - run: python study/compare.py results --reference ubuntu-latest --out summary
+      - run: cat summary/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary
+          path: |
+            summary
+            results
